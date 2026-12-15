@@ -4,6 +4,7 @@ import { searchYouTube, searchWeb, buildYtMessage } from "./search";
 import { searchPapers, buildPaperMessage } from "./paper_search";
 import { getWeatherReport } from "./weather";
 import { processTelegramUpdate } from './telegram';
+import { extractYouTubeId } from './youtube';
 
 import {
   searchRepos, getRepoDetails, getIssues, getPulls,
@@ -75,18 +76,6 @@ async function triggerWorkflow(
   });
   if (!resp.ok) throw new Error(`GitHub API error: ${resp.status}`);
   return true;
-}
-
-function extractYouTubeId(text: string): string | null {
-  const patterns = [
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/,
-    /youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/
-  ];
-  for (const p of patterns) {
-    const m = text.match(p);
-    if (m) return m[1];
-  }
-  return null;
 }
 
 function extractInstagramUrl(text: string): string | null {
