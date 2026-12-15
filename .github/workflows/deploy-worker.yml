@@ -46,6 +46,8 @@ jobs:
                   ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
                   WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
                   ENABLE_S3: ${{ secrets.ENABLE_S3 }}
+                  BYPASS_PAYMENT: ${{ secrets.BYPASS_PAYMENT }}
+                  BYPASS_PAYMENT_DAYS: ${{ secrets.BYPASS_PAYMENT_DAYS }}
                   TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
               run: |
                   echo "$BALE_BOT_TOKEN" | npx wrangler secret put BALE_BOT_TOKEN
@@ -55,7 +57,9 @@ jobs:
                   echo "$BALE_PAYMENT_TOKEN" | npx wrangler secret put BALE_PAYMENT_TOKEN
                   echo "$ADMIN_CHAT_ID" | npx wrangler secret put ADMIN_CHAT_ID
                   echo "$WORKER_SECRET" | npx wrangler secret put WORKER_SECRET
-                  echo "${ENABLE_S3}" | npx wrangler secret put ENABLE_S3
+                  echo "${ENABLE_S3:-false}" | npx wrangler secret put ENABLE_S3
+                  echo "${BYPASS_PAYMENT:-false}" | npx wrangler secret put BYPASS_PAYMENT
+                  echo "${BYPASS_PAYMENT_DAYS:-30}" | npx wrangler secret put BYPASS_PAYMENT_DAYS
                   echo "${TG_CHANNEL_ID}" | npx wrangler secret put TG_CHANNEL_ID
 
             - name: Deploy to Cloudflare

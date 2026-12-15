@@ -26,6 +26,10 @@ export interface Env {
   TELEGRAM_BOT_TOKEN: string;
   ENABLE_S3: string;          
   TG_CHANNEL_ID: string;
+  /** When truthy ("true"/"1"/"yes"/"on"), /buy grants premium for free instead of sending an invoice. */
+  BYPASS_PAYMENT?: string;
+  /** Duration in days for free grants made while BYPASS_PAYMENT is on. Defaults to 30. */
+  BYPASS_PAYMENT_DAYS?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -93,7 +97,34 @@ function extractInstagramUrl(text: string): string | null {
 async function hasAccess(env: Env, chatId: string | number): Promise<boolean> {
   if (env.ADMIN_CHAT_ID && chatId.toString() === env.ADMIN_CHAT_ID) return true;
   const isPremium = await env.USER_PLANS.get(`premium:${chatId}`);
-  return isPremium === 'true';
+  if (isPremium !== 'true') return false;
+  // Legacy entries may not have an expiry key – only enforce expiry when one exists.
+  const expiry = await env.USER_PLANS.get(`expiry:${chatId}`);
+  if (expiry) {
+    const expiresAt = parseInt(expiry, 10);
+    if (Number.isFinite(expiresAt) && expiresAt * 1000 <= Date.now()) return false;
+  }
+  return true;
+}
+
+// ------------------ PREMIUM / PAYMENT BYPASS ------------------
+const DEFAULT_FREE_PREMIUM_DAYS = 30;
+
+function isPaymentBypassEnabled(env: Env): boolean {
+  const raw = (env.BYPASS_PAYMENT ?? '').trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on';
+}
+
+function bypassPremiumDays(env: Env): number {
+  const days = parseInt((env.BYPASS_PAYMENT_DAYS ?? '').trim(), 10);
+  return Number.isFinite(days) && days > 0 ? days : DEFAULT_FREE_PREMIUM_DAYS;
+}
+
+async function grantPremium(env: Env, chatId: string | number, days: number): Promise<number> {
+  const expiry = Math.floor(Date.now() / 1000) + days * 86400;
+  await env.USER_PLANS.put(`premium:${chatId}`, 'true');
+  await env.USER_PLANS.put(`expiry:${chatId}`, expiry.toString());
+  return expiry;
 }
 
 // ------------------ MAIN UPDATE PROCESSOR ------------------
@@ -695,7 +726,10 @@ async function processUpdate(env: Env, update: any) {
       `• 🌐 *Web Search* – \`/search <query>\` for web search.\n` +
       `• 🐙 *GitHub* – \`/gh search <query>\`, \`/gh repo owner/repo\`\n` +
       `• 📸 *Telegram Bridge* – \`/link telegram\` then copy the token and run  \`/start token\` in telegram and forward message and files to the telegram bot you will recive them back in here chunked if its too big .\n` +
-      `• 💎 *Premium* – Priority queue. Use /buy to upgrade.`;
+      `• 💎 *Premium* – Priority queue. ` +
+      (isPaymentBypassEnabled(env)
+        ? `Free right now – use /buy to activate instantly.`
+        : `Use /buy to upgrade.`);
     await callBaleApi(env, 'sendMessage', {
       chat_id: chatId,
       text: welcome,
@@ -710,6 +744,20 @@ async function processUpdate(env: Env, update: any) {
       await callBaleApi(env, 'sendMessage', { chat_id: chatId, text: 'You already have access!' });
       return;
     }
+
+    // Payment bypass: grant premium directly, no invoice involved.
+    if (isPaymentBypassEnabled(env)) {
+      const days = bypassPremiumDays(env);
+      const expiry = await grantPremium(env, chatId, days);
+      const expiryText = new Date(expiry * 1000).toISOString().slice(0, 10);
+      await callBaleApi(env, 'sendMessage', {
+        chat_id: chatId,
+        text: `🎁 *Free premium activated!*\n\nPayment is currently bypassed by the admin, so you got *${days} days* of premium access for free.\n\nExpires: ${expiryText} (UTC)\nUse /status to check your access.`,
+        parse_mode: 'Markdown',
+      });
+      return;
+    }
+
     const invoiceData = {
       chat_id: chatId,
       title: 'YouTube Bot Premium',
@@ -726,12 +774,22 @@ async function processUpdate(env: Env, update: any) {
   if (text === '/status') {
     const isPremium = await env.USER_PLANS.get(`premium:${chatId}`) === 'true';
     const expiry = await env.USER_PLANS.get(`expiry:${chatId}`);
-    let msg = isPremium ? '✅ You have premium access.' : '❌ No premium subscription.';
-    
-    if (expiry) {
-      msg += `\nExpires: ${new Date(parseInt(expiry) * 1000).toLocaleString()}`;
+    const expiresAt = expiry ? parseInt(expiry, 10) : NaN;
+    const isExpired = Number.isFinite(expiresAt) && expiresAt * 1000 <= Date.now();
+
+    let msg: string;
+    if (isPremium && isExpired) msg = '❌ Your premium subscription has expired.';
+    else if (isPremium) msg = '✅ You have premium access.';
+    else msg = '❌ No premium subscription.';
+
+    if (Number.isFinite(expiresAt)) {
+      msg += `\nExpires: ${new Date(expiresAt * 1000).toISOString().slice(0, 10)} (UTC)`;
     }
-    
+
+    if (!isPremium && isPaymentBypassEnabled(env)) {
+      msg += `\n\n🎁 Free premium is enabled right now – use /buy to activate it.`;
+    }
+
     await callBaleApi(env, 'sendMessage', { chat_id: chatId, text: msg });
     return;
   }
@@ -1070,11 +1128,8 @@ async function handlePaymentUpdate(env: Env, update: any) {
     const payload = update.message.successful_payment.invoice_payload;
     if (payload?.startsWith('premium_')) {
       const userId = payload.replace('premium_', '');
-      const expiry = Math.floor(Date.now() / 1000) + 30 * 86400; 
-      
-      await env.USER_PLANS.put(`premium:${userId}`, 'true');
-      await env.USER_PLANS.put(`expiry:${userId}`, expiry.toString());
-      
+      await grantPremium(env, userId, 30);
+
       await callBaleApi(env, 'sendMessage', { chat_id: parseInt(userId), text: '✅ Payment successful! Your premium subscription is now active for 30 days.' });
     }
   }
