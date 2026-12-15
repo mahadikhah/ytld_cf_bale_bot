@@ -74,8 +74,9 @@ def cleanup_account(num):
 
     print(f"[Account {num}] Cleanup done – deleted {deleted} expired file(s)")
 
-# Run for each configured account
-start = int(os.environ.get("STARTING_S3_ACCOUNT_NUMBER", "1"))
-for i in range(start, 6):
-    cleanup_account(i)
-print("Cleanup finished.")
+def main():
+    # Run for each configured account
+    start = int(os.environ.get("STARTING_S3_ACCOUNT_NUMBER", "1"))
+    for i in range(start, 6):
+        cleanup_account(i)
+    print("Cleanup finished.")

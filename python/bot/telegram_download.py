@@ -3,7 +3,7 @@ from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.types import InputDocumentFileLocation
 import requests
-from bot_utils import format_progress_bar, BaleMessenger, TelegramMessenger, unlock_queue
+from .messaging import format_progress_bar, BaleMessenger, TelegramMessenger, unlock_queue
 
 
 API_ID = 2040
@@ -335,5 +335,3 @@ async def main():
         import shutil
         shutil.rmtree(download_dir, ignore_errors=True)
         unlock_queue(worker_url, worker_secret, bale_chat)
-
-asyncio.run(main())
