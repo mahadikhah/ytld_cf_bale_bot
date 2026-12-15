@@ -1,0 +1,20 @@
+# Node / Wrangler
+node_modules/
+worker/node_modules/
+worker/dist/
+worker/.wrangler/
+worker/.npm-cache/
+
+# Python
+__pycache__/
+*.pyc
+bot.log
+yt-dlp-error.log
+
+# Runtime artifacts and credentials
+temp_videos/
+temp_music_batch/
+temp_instagram/
+artifacts/
+cookies.txt
+ig_cookies.txt

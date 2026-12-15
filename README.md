@@ -33,21 +33,53 @@
 
 ---
 
-## 📁 فایل‌های پروژه
+## 📁 ساختار پروژه
 
-- **`bot_action.py`** – اسکریپت اصلی پایتون برای دانلود یوتیوب و موسیقی.
-- **`tg_download.py`** – دانلود فایل‌های بزرگ تلگرام (با اکانت کاربری).
-- **`bot_utils.py`** – توابع کمکی (نوار پیشرفت، پیام‌رسان Bale/Telegram).
-- **پوشه `worker/`** – کد Cloudflare Worker (مدیریت پیام‌ها، فراخوانی workflowها).
-- **پوشه `.github/workflows/`** – فایل‌های گردش‌کار گیت‌هاب:
-  - `bot.yml` – دانلود یوتیوب، موسیقی
-  - `getpage.yml` – ذخیره صفحه وب
-  - `getdocs.yml` – آینه‌سازی مستندات
-  - `paper_download.yml` – دانلود مقاله
-  - `telegram_transfer.yml` / `telegram_transfer_large.yml` – انتقال فایل تلگرام
-  - `gh_download.yml` – دانلود مخزن گیت‌هاب
-  - `s3_cleanup.yml` – پاکسازی خودکار فایل‌های S3
-  - `deploy-worker.yml` – دیپلوی خودکار Worker
+```text
+.
+├── python/                         # کد پایتون (اجرا در GitHub Actions)
+│   ├── bot_action.py               # ورودی workflow «bot.yml»
+│   ├── tg_download.py              # ورودی workflow «telegram_transfer_large.yml»
+│   ├── s3_cleanup.py               # ورودی workflow «s3_cleanup.yml»
+│   ├── bot/
+│   │   ├── config.py               # خواندن متغیرهای محیطی
+│   │   ├── urls.py                 # نرمال‌سازی لینک‌های یوتیوب
+│   │   ├── messaging.py            # ارسال پیام/فایل، نوار پیشرفت، Messengerها
+│   │   ├── media.py                # yt-dlp و ffmpeg (فرمت‌ها، دانلود، جستجو)
+│   │   ├── s3.py                   # آپلود به S3
+│   │   ├── context.py / runner.py  # اجرای ACTION و مدیریت خطا/پاک‌سازی/قفل صف
+│   │   ├── actions/                # formats، download، music، batch_music، instagram
+│   │   ├── telegram_download.py    # دانلود فایل‌های بزرگ تلگرام
+│   │   └── s3_cleanup.py           # پاک‌سازی فایل‌های منقضی S3
+│   └── tests/                      # تست‌های Python (unittest)
+├── worker/                         # Cloudflare Worker
+│   ├── src/
+│   │   ├── index.ts                # خروجی Worker (scheduled و fetch)
+│   │   ├── env.ts                  # تعریف Env
+│   │   ├── lib/                    # Bale API، GitHub Actions، کلیدهای KV، Markdown
+│   │   ├── services/               # premium، صف دانلود، پرداخت، polling، پاک‌سازی S3
+│   │   ├── features/               # youtube، web-search، instagram، paper، weather، github، telegram-bridge
+│   │   └── bot/                    # router و handlerهای دستورات و دکمه‌ها
+│   ├── test/                       # تست‌های Vitest
+│   ├── package.json
+│   └── wrangler.toml
+└── .github/workflows/              # workflowهای گیت‌هاب:
+    - bot.yml                       # دانلود یوتیوب، موسیقی
+    - getpage.yml                   # ذخیره صفحه وب
+    - getdocs.yml                   # آینه‌سازی مستندات
+    - paper_download.yml            # دانلود مقاله
+    - telegram_transfer.yml / telegram_transfer_large.yml  # انتقال فایل تلگرام
+    - gh_download.yml               # دانلود مخزن گیت‌هاب
+    - s3_cleanup.yml                # پاک‌سازی خودکار فایل‌های S3
+    - deploy-worker.yml             # دیپلوی خودکار Worker
+```
+
+اسکریپت‌های اجرایی هر workflow داخل پوشه `python/` هستند و کد مشترک آن‌ها در بسته `python/bot/` قرار دارد. کد Worker هم به ماژول‌های کوچک‌تر (قابلیت‌ها، سرویس‌ها، handlerها و کتابخانه‌ها) تقسیم شده است.
+
+### 🧪 اجرای تست‌ها
+
+- **Worker:** در پوشه `worker/` دستور‌های `npm install`، `npm test` و `npm run typecheck` را اجرا کنید.
+- **Python:** از ریشه مخزن دستور `python3 -m unittest discover -s python/tests -t python` را اجرا کنید.
 
 ---
 

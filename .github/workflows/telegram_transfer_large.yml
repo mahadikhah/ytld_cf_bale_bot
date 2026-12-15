@@ -75,7 +75,7 @@ jobs:
           S3_ACCOUNT_5_SECRET_KEY: ${{ secrets.S3_ACCOUNT_5_SECRET_KEY }}
           S3_ACCOUNT_5_REGION: ${{ secrets.S3_ACCOUNT_5_REGION }}
           S3_ACCOUNT_5_BUCKET_NAME: ${{ secrets.S3_ACCOUNT_5_BUCKET_NAME }}
-        run: python tg_download.py
+        run: python python/tg_download.py
 
       - name: Unlock worker queue
         if: always()
