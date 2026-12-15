@@ -1,8 +1,9 @@
-// worker/src/weather.ts
+// worker/src/features/weather.ts
 // ======================================
 //  Free weather forecast – Open‑Meteo
 //  (paginated, night‑aware, extra data)
 // ======================================
+import { escapeMarkdown } from '../lib/markdown';
 
 const GEO_URL = "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
@@ -26,10 +27,6 @@ const NIGHT_ICONS: Record<number, string> = {
 function weatherIcon(code: number, isNight: boolean): string {
   if (isNight && NIGHT_ICONS[code]) return NIGHT_ICONS[code];
   return DAY_ICONS[code] || `❓(${code})`;
-}
-
-function escapeMarkdown(text: string): string {
-  return text.replace(/[\\*_\[\]()~`]/g, '\\$&');
 }
 
 // ---------- Geocoding ----------

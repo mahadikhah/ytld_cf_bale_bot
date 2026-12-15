@@ -1,6 +1,9 @@
-// worker/src/telegram.ts
-import { Env } from './worker';
-import { triggerWorkflow } from './utils';
+// worker/src/features/telegram-bridge.ts
+import type { Env } from '../env';
+import { callBaleApi } from '../lib/bale';
+import { triggerWorkflow } from '../lib/github-actions';
+import { downloadQueueKey, linkCodeKey, tgLargeKey, tgToBaleKey } from '../lib/keys';
+import { escapeTelegramMarkdown } from '../lib/markdown';
 
 const MAX_DIRECT_SIZE = 20 * 1024 * 1024;   // above 20 MB we must use channel + user account
 
@@ -13,7 +16,7 @@ export async function processTelegramUpdate(env: Env, update: any) {
     const chatId = cb.message.chat.id;
     if (cbData.startsWith('tg_large_method|')) {
       const method = cbData.split('|')[1];
-      const stored = await env.BOT_STATE.get(`tg_large:${chatId}`);
+      const stored = await env.BOT_STATE.get(tgLargeKey(chatId));
       if (!stored) {
         await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
           method: 'POST',
@@ -23,8 +26,8 @@ export async function processTelegramUpdate(env: Env, update: any) {
         return;
       }
       const info = JSON.parse(stored);
-      await env.BOT_STATE.delete(`tg_large:${chatId}`);
-      await env.USER_PLANS.put(`dl_queue:${info.bale_chat}`, 'true');
+      await env.BOT_STATE.delete(tgLargeKey(chatId));
+      await env.USER_PLANS.put(downloadQueueKey(info.bale_chat), 'true');
       await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -66,10 +69,10 @@ export async function processTelegramUpdate(env: Env, update: any) {
   if (text && text.startsWith('/start ')) {
     const code = text.split(' ')[1];
     if (code) {
-      const baleChatId = await env.USER_PLANS.get(`link_code:${code}`);
+      const baleChatId = await env.USER_PLANS.get(linkCodeKey(code));
       if (baleChatId) {
-        await env.USER_PLANS.put(`tg_to_bale:${chatId}`, baleChatId);
-        await env.USER_PLANS.delete(`link_code:${code}`);
+        await env.USER_PLANS.put(tgToBaleKey(chatId), baleChatId);
+        await env.USER_PLANS.delete(linkCodeKey(code));
         await sendTelegramMessage(env, chatId, '✅ Your Telegram account has been linked to Bale! You can now forward messages.');
       } else {
         await sendTelegramMessage(env, chatId, '❌ Invalid or expired link code. Use /link in your Bale bot to get a new one.');
@@ -79,7 +82,7 @@ export async function processTelegramUpdate(env: Env, update: any) {
   }
 
   // ---------- Check linked ----------
-  const baleChatId = await env.USER_PLANS.get(`tg_to_bale:${chatId}`);
+  const baleChatId = await env.USER_PLANS.get(tgToBaleKey(chatId));
   if (!baleChatId) {
     await sendTelegramMessage(env, chatId, '⚠️ You are not linked to Bale yet. Get a link code from the Bale bot using /link and then send it here as: /start <code>');
     return;
@@ -88,7 +91,7 @@ export async function processTelegramUpdate(env: Env, update: any) {
   // ---------- Forward text ----------
   if (text && !text.startsWith('/')) {
     const sender = msg.from?.first_name || msg.from?.username || 'Telegram';
-    const forwarded = `📩 *${escapeMarkdown(sender)}* (from Telegram):\n${escapeMarkdown(text)}`;
+    const forwarded = `📩 *${escapeTelegramMarkdown(sender)}* (from Telegram):\n${escapeTelegramMarkdown(text)}`;
     await callBaleApi(env, 'sendMessage', {
       chat_id: baleChatId,
       text: forwarded,
@@ -141,7 +144,7 @@ export async function processTelegramUpdate(env: Env, update: any) {
   }
 
   const caption = msg.caption
-    ? `📩 *${escapeMarkdown(msg.from?.first_name || 'Telegram')}*:\n${escapeMarkdown(msg.caption)}`
+    ? `📩 *${escapeTelegramMarkdown(msg.from?.first_name || 'Telegram')}*:\n${escapeTelegramMarkdown(msg.caption)}`
     : undefined;
 
   // ---------- Large files (>20 MB) ----------
@@ -151,7 +154,7 @@ export async function processTelegramUpdate(env: Env, update: any) {
       await sendTelegramMessage(env, chatId, '❌ Large file support not configured.');
       return;
     }
-    const isQueued = await env.USER_PLANS.get(`dl_queue:${chatId}`);
+    const isQueued = await env.USER_PLANS.get(downloadQueueKey(chatId));
     if (isQueued === 'true') {
       await sendTelegramMessage(env, chatId, '⚠️ You already have a download in progress.');
       return;
@@ -175,7 +178,7 @@ export async function processTelegramUpdate(env: Env, update: any) {
       const channelMsgId = fwdData.result.message_id;
 
       // Save info for the callback
-      await env.BOT_STATE.put(`tg_large:${chatId}`, JSON.stringify({
+      await env.BOT_STATE.put(tgLargeKey(chatId), JSON.stringify({
         channel_id: channelId,
         message_id: channelMsgId,
         file_name: fileName,
@@ -201,7 +204,7 @@ export async function processTelegramUpdate(env: Env, update: any) {
         });
       } else {
         // No S3 – trigger directly
-        await env.USER_PLANS.put(`dl_queue:${baleChatId}`, 'true');
+        await env.USER_PLANS.put(downloadQueueKey(baleChatId), 'true');
         await sendTelegramMessage(env, chatId, '📦 Large file — processing via user account…');
         await triggerWorkflow(env, {
           bale_chat_id: baleChatId,
@@ -297,18 +300,3 @@ async function triggerTelegramTransfer(env: Env, baleChatId: string, fileUrl: st
   }, 'telegram_transfer.yml');
 }
 
-async function callBaleApi(env: Env, method: string, body: any) {
-  const url = `https://tapi.bale.ai/bot${env.BALE_BOT_TOKEN}/${method}`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await resp.json();
-  if (!resp.ok) console.error(`Bale API error (${method}):`, resp.status, data);
-  return data;
-}
-
-function escapeMarkdown(text: string): string {
-  return text.replace(/[\\*_\[\]()~`>#+\-=|{}.!]/g, '\\$&');
-}

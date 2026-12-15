@@ -1,5 +1,5 @@
 name = "bale-yt-bot"
-main = "src/worker.ts"
+main = "src/index.ts"
 compatibility_date = "2025-01-01"
 
 # Bind KV namespaces – create these in Cloudflare dashboard first

@@ -1,10 +1,10 @@
-// worker/src/utils.ts
-import { Env } from './worker';
+// worker/src/lib/github-actions.ts
+import type { Env } from '../env';
 
 export async function triggerWorkflow(
   env: Env,
   inputs: Record<string, string>,
-  workflowFile = "bot.yml"
+  workflowFile = 'bot.yml'
 ) {
   if (!env.GITHUB_REPO) throw new Error('GITHUB_REPO not defined');
   const [owner, repo] = env.GITHUB_REPO.split('/');

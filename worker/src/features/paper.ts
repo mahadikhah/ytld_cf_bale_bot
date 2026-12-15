@@ -1,25 +1,13 @@
-// worker/src/paper_search.ts
+// worker/src/features/paper.ts
 // ======================================
 //  Scholarly paper search – arXiv API
 //  pagination with new‑message navigation
 // ======================================
+import { escapeMarkdown } from '../lib/markdown';
 
 const ARXIV_API = "https://export.arxiv.org/api/query";
 const MAX_RESULTS_PER_PAGE = 10;
 const USER_AGENT = "Mozilla/5.0 (compatible; BaleYouTubeBot/1.0)";
-
-function escapeMarkdown(text: string): string {
-  return text
-    .replace(/\\/g, "\\\\")
-    .replace(/\*/g, "\\*")
-    .replace(/_/g, "\\_")
-    .replace(/\[/g, "\\[")
-    .replace(/\]/g, "\\]")
-    .replace(/\(/g, "\\(")
-    .replace(/\)/g, "\\)")
-    .replace(/~/g, "\\~")
-    .replace(/`/g, "\\`");
-}
 
 export interface PaperResult {
   title: string;
@@ -35,7 +23,7 @@ export interface SearchResponse {
   startIndex: number;
 }
 
-// ---------- XML helpers (unchanged) ----------
+// ---------- XML helpers ----------
 function extractText(xml: string, tag: string): string {
   const regex = new RegExp(`<${tag}[^>]*>(.*?)</${tag}>`, "s");
   const match = xml.match(regex);
@@ -114,7 +102,7 @@ export async function searchPapers(
 // ---------- Message builder (with Previous/Next) ----------
 export function buildPaperMessage(
   response: SearchResponse,
-  originalQuery: string
+  originalQuery?: string
 ): { text: string; keyboard: any[][] } {
   const { papers, totalResults, startIndex } = response;
 
@@ -159,7 +147,9 @@ export function buildPaperMessage(
     const prevStart = Math.max(startIndex - MAX_RESULTS_PER_PAGE, 0);
     navRow.push({
       text: "Previous ➡️",
-      callback_data: `paper_prev|${encodeURIComponent(originalQuery)}|${prevStart}`,
+      // String() preserves the legacy runtime value ("undefined") when the
+      // caller omits originalQuery.
+      callback_data: `paper_prev|${encodeURIComponent(String(originalQuery))}|${prevStart}`,
     });
   }
 
@@ -168,7 +158,7 @@ export function buildPaperMessage(
   if (nextStart < totalResults) {
     navRow.push({
       text: "⬅️ Next",
-      callback_data: `paper_next|${encodeURIComponent(originalQuery)}|${nextStart}`,
+      callback_data: `paper_next|${encodeURIComponent(String(originalQuery))}|${nextStart}`,
     });
   }
 
