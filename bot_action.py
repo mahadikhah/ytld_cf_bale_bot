@@ -10,13 +10,49 @@ import re
 import zipfile
 import shutil
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse, parse_qs
+
+
+def normalize_youtube_url(url):
+    """Return a canonical watch URL for YouTube video links (watch, Shorts, Live,
+    embed, youtu.be). Anything unrecognized is returned unchanged.
+    """
+    if not url:
+        return url
+
+    try:
+        parsed = urlparse(url if "://" in url else f"https://{url}")
+    except ValueError:
+        return url
+
+    host = re.sub(r"^(?:www|m|music)\.", "", (parsed.hostname or "").lower())
+    if host not in ("youtube.com", "youtu.be", "youtube-nocookie.com"):
+        return url
+
+    video_id = None
+    if host == "youtu.be":
+        m = re.match(r"^/([A-Za-z0-9_-]{11})(?:/|$)", parsed.path)
+        if m:
+            video_id = m.group(1)
+    else:
+        m = re.match(r"^/(?:shorts|embed|live|v)/([A-Za-z0-9_-]{11})(?:/|$)", parsed.path, re.IGNORECASE)
+        if m:
+            video_id = m.group(1)
+        elif parsed.path.lower() in ("/watch", "/watch/"):
+            candidate = (parse_qs(parsed.query).get("v") or [""])[0]
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate):
+                video_id = candidate
+
+    if video_id:
+        return f"https://www.youtube.com/watch?v={video_id}"
+    return url
+
 
 TOKEN = os.environ.get("BALE_BOT_TOKEN", "YOUR_TOKEN_HERE")
 BASE_URL = f"https://tapi.bale.ai/bot{TOKEN}"
 ACTION = os.environ.get("ACTION", "formats")
 CHAT_ID = int(os.environ.get("CHAT_ID", "0"))
-VIDEO_URL = os.environ.get("VIDEO_URL", "")
+VIDEO_URL = normalize_youtube_url(os.environ.get("VIDEO_URL", ""))
 FORMAT_ID = os.environ.get("FORMAT_ID", "")
 DELIVERY_METHOD = os.environ.get("DELIVERY_METHOD", "bale")
 ENABLE_S3 = os.environ.get("ENABLE_S3", "false").lower() == "true"
