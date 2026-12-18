@@ -4,6 +4,7 @@
 import type { MessageHandler } from '../../types';
 import { startHandler } from './help';
 import { buyHandler, statusHandler } from './premium';
+import { channelsHandler } from './channels';
 import { linkHandler } from './link';
 import { getDocsHandler, getPageHandler, searchCommandHandler } from './web';
 import { igCommandHandler, instagramLinkHandler } from './instagram';
@@ -17,6 +18,7 @@ export const messageHandlers: MessageHandler[] = [
   startHandler,
   buyHandler,
   statusHandler,
+  channelsHandler,
   linkHandler,
   searchCommandHandler,
   igCommandHandler,
