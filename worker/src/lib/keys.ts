@@ -9,6 +9,7 @@ export const TG_LARGE_TTL_SECONDS = 300;
 
 export const LAST_UPDATE_ID_KEY = 'last_update_id';
 export const LAST_S3_CLEANUP_KEY = 'last_s3_cleanup';
+export const YT_CHANNELS_KEY = 'yt_channels';
 
 export const premiumKey = (chatId: string | number) => `premium:${chatId}`;
 export const expiryKey = (chatId: string | number) => `expiry:${chatId}`;

@@ -2,8 +2,12 @@
 import type { Env } from '../env';
 import { expiryKey, premiumKey } from '../lib/keys';
 
+export function isAdminChat(env: Env, chatId: string | number): boolean {
+  return !!env.ADMIN_CHAT_ID && chatId.toString() === env.ADMIN_CHAT_ID;
+}
+
 export async function hasAccess(env: Env, chatId: string | number): Promise<boolean> {
-  if (env.ADMIN_CHAT_ID && chatId.toString() === env.ADMIN_CHAT_ID) return true;
+  if (isAdminChat(env, chatId)) return true;
   const isPremium = await env.USER_PLANS.get(premiumKey(chatId));
   if (isPremium !== 'true') return false;
   // Legacy entries may not have an expiry key – only enforce expiry when one exists.

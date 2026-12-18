@@ -2,6 +2,7 @@
 import type { Env } from './env';
 import { downloadQueueKey } from './lib/keys';
 import { processTelegramUpdate } from './features/telegram-bridge';
+import { applyChannelStateUpdates, getChannels } from './services/channels';
 import { pollUpdates } from './services/polling';
 import { maybeTriggerS3Cleanup } from './services/s3-cleanup';
 
@@ -27,6 +28,37 @@ export default {
       const update: any = await request.json();
       ctx.waitUntil(processTelegramUpdate(env, update));
       return new Response('OK');
+    }
+
+    // ---------- Internal channel-monitor API ----------
+    if (url.pathname === '/channels/snapshot' && request.method === 'POST') {
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response('Bad Request', { status: 400 });
+      }
+      if (!env.WORKER_SECRET || !body || body.secret !== env.WORKER_SECRET) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      return Response.json({ channels: await getChannels(env) });
+    }
+
+    if (url.pathname === '/channels/state' && request.method === 'POST') {
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response('Bad Request', { status: 400 });
+      }
+      if (!env.WORKER_SECRET || !body || body.secret !== env.WORKER_SECRET) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      if (!Array.isArray(body.updates)) {
+        return new Response('Bad Request', { status: 400 });
+      }
+      const updated = await applyChannelStateUpdates(env, body.updates);
+      return Response.json({ success: true, updated });
     }
 
     return new Response('Not found', { status: 404 });
