@@ -1,14 +1,14 @@
 // worker/src/lib/bale.ts
 import type { Env } from '../env';
 
-export async function callBaleApi(env: Env, method: string, body: any) {
+export async function callBaleApi(env: Env, method: string, body: any): Promise<any> {
   const url = `https://tapi.bale.ai/bot${env.BALE_BOT_TOKEN}/${method}`;
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  const data = await resp.json();
+  const data: any = await resp.json();
   if (!resp.ok) console.error(`Bale API error (${method}):`, resp.status, data);
   return data;
 }

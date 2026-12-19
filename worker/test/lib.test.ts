@@ -6,6 +6,10 @@ import {
   LINK_CODE_TTL_SECONDS,
   TG_LARGE_TTL_SECONDS,
   YT_QUERY_TTL_SECONDS,
+  YT_CHANNEL_LAST_DISPATCH_KEY,
+  YT_CHANNEL_LAST_RUN_KEY,
+  YT_CHANNEL_RUN_KEY,
+  YT_CHANNELS_KEY,
   dlChoiceKey,
   downloadQueueKey,
   expiryKey,
@@ -35,6 +39,10 @@ describe('KV keys and TTLs', () => {
     expect(ytFilterKey(123)).toBe('yt_filter:123');
     expect(LAST_UPDATE_ID_KEY).toBe('last_update_id');
     expect(LAST_S3_CLEANUP_KEY).toBe('last_s3_cleanup');
+    expect(YT_CHANNELS_KEY).toBe('yt_channels');
+    expect(YT_CHANNEL_RUN_KEY).toBe('yt_channel_run');
+    expect(YT_CHANNEL_LAST_RUN_KEY).toBe('yt_channel_last_run');
+    expect(YT_CHANNEL_LAST_DISPATCH_KEY).toBe('yt_channel_last_dispatch');
   });
 
   it('keeps TTL constants unchanged', () => {

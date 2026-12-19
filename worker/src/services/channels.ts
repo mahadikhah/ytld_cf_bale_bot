@@ -45,7 +45,7 @@ export async function saveChannels(env: Env, channels: ChannelRecord[]): Promise
 }
 
 export type AddChannelResult =
-  | { ok: true; channel: ChannelRecord; feedAvailable: boolean }
+  | { ok: true; channel: ChannelRecord; feedAvailable: boolean; latestVideoTitle: string | null }
   | { ok: false; reason: 'not_found' | 'duplicate' | 'limit'; id?: string };
 
 export async function addChannel(env: Env, input: string): Promise<AddChannelResult> {
@@ -71,7 +71,12 @@ export async function addChannel(env: Env, input: string): Promise<AddChannelRes
   };
   channels.push(channel);
   await saveChannels(env, channels);
-  return { ok: true, channel, feedAvailable: resolved.feedAvailable };
+  return {
+    ok: true,
+    channel,
+    feedAvailable: resolved.feedAvailable,
+    latestVideoTitle: resolved.latestVideoTitle,
+  };
 }
 
 function normalizeHandle(value: string): string {

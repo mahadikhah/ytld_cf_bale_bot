@@ -82,6 +82,7 @@ describe('/channels admin commands', () => {
     expect(typeof stored[0].addedAt).toBe('number');
     expect(lastBaleText(calls)).toContain('✅ Added Carwow');
     expect(lastBaleText(calls)).toContain(`ID: ${CHANNEL_A}`);
+    expect(lastBaleText(calls)).toContain('Latest video: Latest video');
     expect(lastBaleText(calls)).toContain('https://www.youtube.com/watch?v=VID1');
   });
 
