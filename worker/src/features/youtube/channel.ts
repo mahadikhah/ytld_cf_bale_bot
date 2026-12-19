@@ -50,13 +50,180 @@ function decodeEntities(value: string): string {
 async function fetchText(url: string): Promise<string | null> {
   try {
     const resp = await fetch(url, {
-      headers: { 'User-Agent': BROWSER_USER_AGENT },
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
     });
     if (!resp.ok) return null;
     return await resp.text();
   } catch {
     return null;
   }
+}
+
+// ---------- Channel page fallback (used when the RSS feed is rate-limited) ----------
+const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+interface PageVideoEntry {
+  videoId: string;
+  title: string;
+  published: string;
+  thumbnailUrl: string | null;
+}
+
+function textFromNode(value: any): string {
+  if (!value) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(textFromNode).join('');
+  if (typeof value === 'object') {
+    if (typeof value.text === 'string') return value.text;
+    if (typeof value.simpleText === 'string') return value.simpleText;
+    if (typeof value.content === 'string') return value.content;
+    if (Array.isArray(value.runs)) {
+      return value.runs
+        .map((run: any) => (run && typeof run.text === 'string' ? run.text : ''))
+        .join('');
+    }
+  }
+  return '';
+}
+
+function pickThumbnailUrl(list: any): string | null {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const item = list[i];
+    if (item && typeof item.url === 'string' && item.url) return item.url;
+  }
+  return null;
+}
+
+function extractYtInitialData(html: string): any | null {
+  const marker = 'ytInitialData';
+  let searchFrom = 0;
+  while (true) {
+    const markerIndex = html.indexOf(marker, searchFrom);
+    if (markerIndex === -1) return null;
+    searchFrom = markerIndex + marker.length;
+    const start = html.indexOf('{', markerIndex);
+    if (start === -1) return null;
+
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let i = start; i < html.length; i++) {
+      const ch = html[i];
+      if (inString) {
+        if (escape) escape = false;
+        else if (ch === '\\') escape = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(html.slice(start, i + 1));
+          } catch {
+            break; // try the next occurrence of the marker
+          }
+        }
+      }
+    }
+  }
+}
+
+function collectPageVideos(data: any): PageVideoEntry[] {
+  const entries: PageVideoEntry[] = [];
+  const seen = new Set<string>();
+
+  const visit = (node: any) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+
+    let videoId: string | null = null;
+    if (typeof node.videoId === 'string' && VIDEO_ID_RE.test(node.videoId)) {
+      videoId = node.videoId;
+    } else if (
+      typeof node.contentId === 'string' &&
+      VIDEO_ID_RE.test(node.contentId) &&
+      (!node.contentType || String(node.contentType).includes('VIDEO'))
+    ) {
+      videoId = node.contentId;
+    }
+
+    if (videoId && !seen.has(videoId)) {
+      const title =
+        textFromNode(node.title) ||
+        textFromNode(node.headline) ||
+        textFromNode(node.metadata?.lockupMetadataViewModel?.title) ||
+        '';
+      if (title) {
+        const thumbnailUrl =
+          pickThumbnailUrl(node.thumbnail?.thumbnails) ||
+          pickThumbnailUrl(node.contentImage?.thumbnailViewModel?.image?.sources) ||
+          null;
+        const published = textFromNode(node.publishedTimeText) || '';
+        seen.add(videoId);
+        entries.push({ videoId, title, published, thumbnailUrl });
+      }
+    }
+
+    for (const key of Object.keys(node)) visit(node[key]);
+  };
+
+  visit(data);
+  return entries.slice(0, 30);
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildFeedXml(channelTitle: string, entries: PageVideoEntry[]): string {
+  const parts: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" ' +
+      'xmlns:media="http://search.yahoo.com/mrss/" ' +
+      'xmlns="http://www.w3.org/2005/Atom">',
+    `<title>${escapeXml(channelTitle)}</title>`,
+  ];
+  for (const entry of entries) {
+    parts.push('<entry>');
+    parts.push(`<yt:videoId>${escapeXml(entry.videoId)}</yt:videoId>`);
+    parts.push(`<title>${escapeXml(entry.title)}</title>`);
+    if (entry.published) parts.push(`<published>${escapeXml(entry.published)}</published>`);
+    if (entry.thumbnailUrl) {
+      parts.push(
+        `<media:group><media:thumbnail url="${escapeXml(entry.thumbnailUrl)}"/></media:group>`
+      );
+    }
+    parts.push('</entry>');
+  }
+  parts.push('</feed>');
+  return parts.join('');
+}
+
+async function fetchChannelFeedFromPage(channelId: string): Promise<string | null> {
+  const html = await fetchText(`https://www.youtube.com/channel/${encodeURIComponent(channelId)}/videos`);
+  if (!html) return null;
+  const data = extractYtInitialData(html);
+  if (!data) return null;
+  const entries = collectPageVideos(data);
+  if (entries.length === 0) return null;
+  const channelTitle = extractPageTitle(html) || channelId;
+  return buildFeedXml(channelTitle, entries);
 }
 
 function parseChannelInput(input: string): ParsedChannelInput | null {
@@ -152,9 +319,13 @@ function extractPageTitle(html: string): string | null {
 }
 
 export async function fetchChannelFeedXml(channelId: string): Promise<string | null> {
-  return fetchText(
+  const xml = await fetchText(
     `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`
   );
+  if (xml && xml.includes('<feed')) return xml;
+  // RSS is rate-limited (503) from some egress IPs; scrape the channel page instead.
+  const pageXml = await fetchChannelFeedFromPage(channelId);
+  return pageXml || xml;
 }
 
 export async function fetchChannelFeedMeta(channelId: string): Promise<ChannelFeedMeta | null> {
@@ -169,7 +340,7 @@ export async function fetchChannelFeedMeta(channelId: string): Promise<ChannelFe
     const idMatch = entry[1].match(/<yt:videoId>([^<]+)<\/yt:videoId>/i);
     const publishedMatch = entry[1].match(/<published>([^<]+)<\/published>/i);
     if (idMatch) latestVideoId = idMatch[1].trim();
-    if (publishedMatch) latestPublished = publishedMatch[1].trim();
+    if (publishedMatch && publishedMatch[1].trim()) latestPublished = publishedMatch[1].trim();
   }
 
   return {

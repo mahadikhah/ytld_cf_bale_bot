@@ -217,6 +217,60 @@ describe('channel feed proxy API', () => {
     }), env, ctx);
     expect(resp.status).toBe(502);
   });
+
+  it('falls back to scraping the channel page when RSS is unavailable', async () => {
+    const { env } = createTestEnv();
+    const ctx = createContext();
+    const ytInitialData = {
+      contents: {
+        twoColumnBrowseResultsRenderer: {
+          tabs: [{
+            tabRenderer: {
+              content: {
+                richGridRenderer: {
+                  contents: [{
+                    richItemRenderer: {
+                      content: {
+                        videoRenderer: {
+                          videoId: 'PAGEVID1234',
+                          title: { runs: [{ text: 'Page video' }] },
+                          thumbnail: {
+                            thumbnails: [{ url: 'https://i.ytimg.com/vi/PAGEVID1234/hqdefault.jpg' }],
+                          },
+                          publishedTimeText: { simpleText: '1 day ago' },
+                        },
+                      },
+                    },
+                  }],
+                },
+              },
+            },
+          }],
+        },
+      },
+    };
+    const pageHtml = `<html><head><title>Carwow - YouTube</title></head><body>
+      <script>var ytInitialData = ${JSON.stringify(ytInitialData)};</script>
+    </body></html>`;
+    const calls = installFetchMock((url) => {
+      if (url.includes('/feeds/videos.xml')) return new Response('', { status: 503 });
+      if (url.includes(`/channel/${CHANNEL_A}/videos`)) {
+        return new Response(pageHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      return undefined;
+    });
+
+    const resp = await worker.fetch(new Request('https://worker.example/channels/feed', {
+      method: 'POST',
+      body: JSON.stringify({ secret: 'worker-secret', channel_id: CHANNEL_A }),
+    }), env, ctx);
+    expect(resp.status).toBe(200);
+    const body = await resp.json();
+    expect(body.xml).toContain('<yt:videoId>PAGEVID1234</yt:videoId>');
+    expect(body.xml).toContain('<title>Page video</title>');
+    expect(body.xml).toContain('https://i.ytimg.com/vi/PAGEVID1234/hqdefault.jpg');
+    expect(calls.some((c) => c.url.includes(`/channel/${CHANNEL_A}/videos`))).toBe(true);
+  });
 });
 
 describe('channel monitor internal API', () => {
