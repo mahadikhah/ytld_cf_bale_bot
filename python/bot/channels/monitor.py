@@ -1,11 +1,14 @@
 # python/bot/channels/monitor.py
 # Daily YouTube channel monitor: read channels from Worker KV via HTTP,
 # check each channel's RSS feed sequentially, notify only the admin on Bale.
+import json
 import logging
 import os
 import random
+import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 
 import requests
 
@@ -34,6 +37,8 @@ RETRY_BASE_DELAY = 2.0
 MAX_RETRY_DELAY = 30.0
 CHANNEL_DELAY_SECONDS = 2.0
 RETRYABLE_STATUSES = {403, 408, 429, 500, 502, 503, 504}
+YTDLP_FALLBACK_TIMEOUT = 120
+YTDLP_MAX_RESULTS = 15
 
 
 def call_worker(worker_url, secret, path, payload=None):
@@ -149,6 +154,99 @@ def fetch_feed(channel_id, worker_url=None, worker_secret=None):
             raise primary_error
 
 
+def _entry_from_ytdlp(data):
+    video_id = data.get("id")
+    if not isinstance(video_id, str) or not video_id:
+        return None
+
+    title = data.get("title") or "Untitled"
+    thumbnail_url = None
+    thumbnails = data.get("thumbnails")
+    if isinstance(thumbnails, list):
+        for thumb in reversed(thumbnails):
+            if isinstance(thumb, dict) and thumb.get("url"):
+                thumbnail_url = thumb["url"]
+                break
+    if not thumbnail_url and isinstance(data.get("thumbnail"), str):
+        thumbnail_url = data["thumbnail"]
+
+    published = ""
+    timestamp = data.get("timestamp") or data.get("release_timestamp")
+    if isinstance(timestamp, (int, float)):
+        try:
+            published = datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+        except (OverflowError, OSError, ValueError):
+            published = ""
+    elif isinstance(data.get("upload_date"), str) and len(data["upload_date"]) == 8:
+        upload_date = data["upload_date"]
+        published = (
+            f"{upload_date[0:4]}-{upload_date[4:6]}-{upload_date[6:8]}T00:00:00+00:00"
+        )
+
+    return {
+        "video_id": video_id,
+        "title": title,
+        "published": published,
+        "thumbnail_url": thumbnail_url,
+    }
+
+
+def fetch_entries_via_ytdlp(channel_id, max_results=YTDLP_MAX_RESULTS):
+    """Last-resort fallback: list recent channel videos with yt-dlp."""
+    url = f"https://www.youtube.com/channel/{channel_id}/videos"
+    cmd = [
+        "yt-dlp",
+        "--no-check-certificates",
+        "--flat-playlist",
+        "--playlist-end",
+        str(max_results),
+        "--dump-json",
+        url,
+    ]
+    if os.path.exists("cookies.txt"):
+        cmd[1:1] = ["--cookies", "cookies.txt"]
+
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=YTDLP_FALLBACK_TIMEOUT
+        )
+    except FileNotFoundError:
+        logger.warning("yt-dlp is not installed; skipping yt-dlp fallback")
+        return None
+    except subprocess.TimeoutExpired:
+        logger.warning("yt-dlp fallback timed out for %s", channel_id)
+        return None
+
+    if result.returncode != 0:
+        logger.warning(
+            "yt-dlp fallback failed for %s: %s",
+            channel_id,
+            (result.stderr or "").strip()[:300],
+        )
+        return None
+
+    entries = []
+    seen = set()
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        entry = _entry_from_ytdlp(data)
+        if not entry or entry["video_id"] in seen:
+            continue
+        seen.add(entry["video_id"])
+        entries.append(entry)
+
+    if not entries:
+        logger.warning("yt-dlp fallback returned no videos for %s", channel_id)
+        return None
+    return entries
+
+
 def _bale_ok(response):
     return isinstance(response, dict) and bool(response.get("ok"))
 
@@ -196,8 +294,18 @@ def check_channel(bale, admin_chat_id, worker_url, worker_secret, channel):
     if not isinstance(channel_id, str) or not channel_id:
         raise ValueError("channel has no valid id")
 
-    feed_xml = fetch_feed(channel_id, worker_url, worker_secret)
-    feed_title, entries = parse_feed(feed_xml)
+    try:
+        feed_xml = fetch_feed(channel_id, worker_url, worker_secret)
+        feed_title, entries = parse_feed(feed_xml)
+    except Exception as feed_error:
+        logger.warning(
+            "All feed sources failed for %s (%s); trying yt-dlp fallback",
+            channel_id, feed_error,
+        )
+        entries = fetch_entries_via_ytdlp(channel_id)
+        if entries is None:
+            raise feed_error
+        feed_title = ""
     channel_title = channel.get("title") or feed_title or channel_id
 
     last_video_id = channel.get("lastVideoId")

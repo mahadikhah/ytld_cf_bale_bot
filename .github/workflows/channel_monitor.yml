@@ -22,7 +22,18 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python dependencies
-        run: pip install --quiet requests
+        run: pip install --quiet requests yt-dlp
+
+      - name: Restore YouTube cookies (optional, for yt-dlp fallback)
+        env:
+          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
+        run: |
+          if [ -n "$YOUTUBE_COOKIES_B64" ]; then
+            echo "$YOUTUBE_COOKIES_B64" | base64 -d > cookies.txt
+            echo "YouTube cookies restored"
+          else
+            echo "No YouTube cookies provided – yt-dlp fallback will run without cookies"
+          fi
 
       - name: Check channels
         env:

@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest import mock
 
@@ -264,6 +265,101 @@ class CheckChannelTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             monitor.check_channel(object(), 999, "https://worker", "secret", channel)
         call_worker.assert_not_called()
+
+
+class YtdlpFallbackTests(unittest.TestCase):
+    @mock.patch("bot.channels.monitor.os.path.exists", return_value=False)
+    @mock.patch("bot.channels.monitor.subprocess.run")
+    def test_parses_ytdlp_flat_playlist_output(self, run, exists):
+        run.return_value = mock.Mock(
+            returncode=0,
+            stderr="",
+            stdout="\n".join([
+                json.dumps({
+                    "id": "VIDEO123456",
+                    "title": "First video",
+                    "thumbnails": [{"url": "https://i.ytimg.com/vi/VIDEO123456/hqdefault.jpg"}],
+                }),
+                json.dumps({
+                    "id": "VIDEO123456",
+                    "title": "Duplicate ignored",
+                }),
+                json.dumps({
+                    "id": "VIDEO654321",
+                    "title": "Second video",
+                    "timestamp": 1766000000,
+                }),
+            ]),
+        )
+        entries = monitor.fetch_entries_via_ytdlp("UCtest")
+        self.assertEqual([e["video_id"] for e in entries], ["VIDEO123456", "VIDEO654321"])
+        self.assertEqual(entries[0]["title"], "First video")
+        self.assertEqual(
+            entries[0]["thumbnail_url"],
+            "https://i.ytimg.com/vi/VIDEO123456/hqdefault.jpg",
+        )
+        self.assertEqual(entries[1]["published"], "2025-12-17T19:33:20+00:00")
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "yt-dlp")
+        self.assertIn("https://www.youtube.com/channel/UCtest/videos", cmd)
+
+    @mock.patch("bot.channels.monitor.os.path.exists", return_value=True)
+    @mock.patch("bot.channels.monitor.subprocess.run")
+    def test_uses_cookies_file_when_present(self, run, exists):
+        run.return_value = mock.Mock(
+            returncode=0,
+            stderr="",
+            stdout=json.dumps({"id": "VIDEO123456", "title": "Video"}),
+        )
+        monitor.fetch_entries_via_ytdlp("UCtest")
+        cmd = run.call_args.args[0]
+        self.assertIn("--cookies", cmd)
+        self.assertIn("cookies.txt", cmd)
+
+    @mock.patch("bot.channels.monitor.os.path.exists", return_value=False)
+    @mock.patch("bot.channels.monitor.subprocess.run", side_effect=FileNotFoundError)
+    def test_returns_none_when_ytdlp_is_missing(self, run, exists):
+        self.assertIsNone(monitor.fetch_entries_via_ytdlp("UCtest"))
+
+    @mock.patch("bot.channels.monitor.os.path.exists", return_value=False)
+    @mock.patch("bot.channels.monitor.subprocess.run")
+    def test_returns_none_on_ytdlp_failure(self, run, exists):
+        run.return_value = mock.Mock(returncode=1, stderr="ERROR: blocked", stdout="")
+        self.assertIsNone(monitor.fetch_entries_via_ytdlp("UCtest"))
+
+
+class CheckChannelFallbackTests(unittest.TestCase):
+    @mock.patch("bot.channels.monitor.call_worker")
+    @mock.patch("bot.channels.monitor.send_alert", return_value=True)
+    @mock.patch("bot.channels.monitor.fetch_entries_via_ytdlp")
+    @mock.patch("bot.channels.monitor.fetch_feed", side_effect=RuntimeError("503"))
+    def test_uses_ytdlp_entries_when_all_feed_sources_fail(
+        self, fetch_feed, ytdlp, send_alert, call_worker
+    ):
+        ytdlp.return_value = [
+            {"video_id": "NEW1", "title": "New", "published": "", "thumbnail_url": None},
+            {"video_id": "OLD1", "title": "Old", "published": "", "thumbnail_url": None},
+        ]
+        channel = {
+            "id": "UCtest",
+            "title": "Carwow",
+            "lastVideoId": "OLD1",
+            "lastPublished": "2026-03-01T10:00:00+00:00",
+        }
+        count = monitor.check_channel(object(), 999, "https://worker", "secret", channel)
+        self.assertEqual(count, 1)
+        self.assertEqual(send_alert.call_args.args[3]["video_id"], "NEW1")
+        call_worker.assert_called_once()
+        self.assertEqual(
+            call_worker.call_args.args[3]["updates"][0]["lastVideoId"], "NEW1"
+        )
+
+    @mock.patch("bot.channels.monitor.fetch_entries_via_ytdlp", return_value=None)
+    @mock.patch("bot.channels.monitor.fetch_feed", side_effect=RuntimeError("503"))
+    def test_raises_original_error_when_ytdlp_also_fails(self, fetch_feed, ytdlp):
+        channel = {"id": "UCtest", "title": "Carwow"}
+        with self.assertRaises(RuntimeError):
+            monitor.check_channel(object(), 999, "https://worker", "secret", channel)
 
 
 class MainTests(unittest.TestCase):
