@@ -2,6 +2,7 @@
 import type { Env } from './env';
 import { downloadQueueKey } from './lib/keys';
 import { processTelegramUpdate } from './features/telegram-bridge';
+import { fetchChannelFeedXml } from './features/youtube/channel';
 import { applyChannelStateUpdates, getChannels } from './services/channels';
 import { pollUpdates } from './services/polling';
 import { maybeTriggerS3Cleanup } from './services/s3-cleanup';
@@ -59,6 +60,26 @@ export default {
       }
       const updated = await applyChannelStateUpdates(env, body.updates);
       return Response.json({ success: true, updated });
+    }
+
+    if (url.pathname === '/channels/feed' && request.method === 'POST') {
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response('Bad Request', { status: 400 });
+      }
+      if (!env.WORKER_SECRET || !body || body.secret !== env.WORKER_SECRET) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      if (typeof body.channel_id !== 'string' || !/^UC[A-Za-z0-9_-]{22}$/.test(body.channel_id)) {
+        return new Response('Bad Request', { status: 400 });
+      }
+      const xml = await fetchChannelFeedXml(body.channel_id);
+      if (!xml) {
+        return new Response('Bad Gateway', { status: 502 });
+      }
+      return Response.json({ xml });
     }
 
     return new Response('Not found', { status: 404 });

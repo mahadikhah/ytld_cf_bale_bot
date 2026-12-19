@@ -44,6 +44,21 @@ class FakeBale:
         return self.responses.get(method)
 
 
+class FakeResponse:
+    def __init__(self, status_code, text="", headers=None, reason="Service Unavailable", url="https://example.test"):
+        self.status_code = status_code
+        self.text = text
+        self.headers = headers or {}
+        self.reason = reason
+        self.url = url
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise monitor.requests.exceptions.HTTPError(
+                f"{self.status_code} Error for url: {self.url}", response=self
+            )
+
+
 class FeedTests(unittest.TestCase):
     def test_parse_feed_reads_entries_in_order_with_thumbnail(self):
         title, entries = parse_feed(FEED_XML)
@@ -77,6 +92,71 @@ class FeedTests(unittest.TestCase):
     def test_select_new_entries_with_published_missing_and_id_missing_returns_nothing(self):
         _, entries = parse_feed(FEED_XML)
         self.assertEqual(select_new_entries(entries, "MISSING", None), [])
+
+
+class FetchFeedTests(unittest.TestCase):
+    @mock.patch("bot.channels.monitor.time.sleep")
+    @mock.patch("bot.channels.monitor.requests.get")
+    def test_retries_transient_503_until_success(self, get, sleep):
+        get.side_effect = [
+            FakeResponse(503),
+            FakeResponse(503),
+            FakeResponse(200, text=FEED_XML),
+        ]
+        self.assertEqual(monitor.fetch_feed("UCtest"), FEED_XML)
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        # Requests must carry browser-like headers, not just a bare User-Agent.
+        self.assertIn("Accept", get.call_args.kwargs["headers"])
+        self.assertIn("Referer", get.call_args.kwargs["headers"])
+
+    @mock.patch("bot.channels.monitor.time.sleep")
+    @mock.patch("bot.channels.monitor.requests.get")
+    def test_falls_back_to_alternate_feed_url(self, get, sleep):
+        get.side_effect = [
+            FakeResponse(503),
+            FakeResponse(503),
+            FakeResponse(503),
+            FakeResponse(503),
+            FakeResponse(200, text=FEED_XML),
+        ]
+        self.assertEqual(monitor.fetch_feed("UCtest"), FEED_XML)
+        self.assertEqual(get.call_count, 5)
+        self.assertIn("m.youtube.com", get.call_args.args[0])
+
+    @mock.patch("bot.channels.monitor.call_worker", return_value={"xml": FEED_XML})
+    @mock.patch("bot.channels.monitor.time.sleep")
+    @mock.patch("bot.channels.monitor.requests.get")
+    def test_falls_back_to_worker_proxy(self, get, sleep, call_worker):
+        get.return_value = FakeResponse(503)
+        self.assertEqual(
+            monitor.fetch_feed("UCtest", "https://worker.example", "secret"),
+            FEED_XML,
+        )
+        call_worker.assert_called_once_with(
+            "https://worker.example",
+            "secret",
+            "/channels/feed",
+            {"channel_id": "UCtest"},
+        )
+
+    @mock.patch("bot.channels.monitor.time.sleep")
+    @mock.patch("bot.channels.monitor.requests.get")
+    def test_non_retryable_status_raises_immediately(self, get, sleep):
+        get.return_value = FakeResponse(404, reason="Not Found")
+        with self.assertRaises(monitor.requests.exceptions.HTTPError):
+            monitor.fetch_feed("UCtest")
+        self.assertEqual(get.call_count, 1)
+        sleep.assert_not_called()
+
+    @mock.patch("bot.channels.monitor.time.sleep")
+    @mock.patch("bot.channels.monitor.requests.get")
+    def test_raises_primary_error_when_all_attempts_fail(self, get, sleep):
+        get.return_value = FakeResponse(503)
+        with self.assertRaises(monitor.requests.exceptions.HTTPError):
+            monitor.fetch_feed("UCtest")
+        # 4 attempts on primary + 4 on fallback.
+        self.assertEqual(get.call_count, 8)
 
 
 class AlertTests(unittest.TestCase):
@@ -187,6 +267,7 @@ class CheckChannelTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    @mock.patch("bot.channels.monitor.time.sleep")
     @mock.patch("bot.channels.monitor.BaleMessenger")
     @mock.patch("bot.channels.monitor.check_channel")
     @mock.patch("bot.channels.monitor.call_worker")
@@ -196,7 +277,7 @@ class MainTests(unittest.TestCase):
         "BALE_BOT_TOKEN": "bale-token",
         "ADMIN_CHAT_ID": "999",
     }, clear=False)
-    def test_continues_after_one_channel_fails_and_exits_nonzero(self, call_worker, check_channel, messenger):
+    def test_continues_after_one_channel_fails_and_exits_nonzero(self, call_worker, check_channel, messenger, sleep):
         channels = [
             {"id": "UCfirst", "title": "First"},
             {"id": "UCsecond", "title": "Second"},
@@ -211,6 +292,8 @@ class MainTests(unittest.TestCase):
         self.assertEqual(check_channel.call_count, 2)
         messenger.assert_called_once_with("bale-token", 999)
         self.assertEqual(check_channel.call_args_list[1].args[4]["id"], "UCsecond")
+        # Channels are spaced out to avoid YouTube rate limiting.
+        sleep.assert_called_once()
 
 
 if __name__ == "__main__":
