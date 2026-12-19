@@ -26,7 +26,10 @@ head_sampling_rate = 1
 
 
 [triggers]
-crons = ["*/3 * * * *"]
+# */3 * * * *  – Bale polling (every 3 minutes)
+# 0 6 * * *   – trigger the GitHub Actions channel monitor workflow (06:00 UTC / 09:30 Tehran)
+# 0 18 * * *  – Worker-side channel check (18:00 UTC / 21:30 Tehran)
+crons = ["*/3 * * * *", "0 6 * * *", "0 18 * * *"]
 
 [env.production]
 vars = { GITHUB_REPO = "mahadikhah/ytld_cf_bale_bot" }

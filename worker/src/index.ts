@@ -3,14 +3,35 @@ import type { Env } from './env';
 import { downloadQueueKey } from './lib/keys';
 import { processTelegramUpdate } from './features/telegram-bridge';
 import { fetchChannelFeedXml } from './features/youtube/channel';
+import {
+  processChannelMonitorRun,
+  startChannelMonitorRun,
+  triggerChannelMonitorWorkflow,
+} from './services/channel-monitor';
 import { applyChannelStateUpdates, getChannels } from './services/channels';
 import { pollUpdates } from './services/polling';
 import { maybeTriggerS3Cleanup } from './services/s3-cleanup';
 
 export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const cron = controller.cron;
+    if (cron === '0 6 * * *') {
+      // Daily: trigger the GitHub Actions channel monitor workflow.
+      ctx.waitUntil(triggerChannelMonitorWorkflow(env));
+      return;
+    }
+    if (cron === '0 18 * * *') {
+      // Evening: run the Worker-side channel check.
+      ctx.waitUntil((async () => {
+        await startChannelMonitorRun(env);
+        await processChannelMonitorRun(env);
+      })());
+      return;
+    }
     ctx.waitUntil(pollUpdates(env));
     ctx.waitUntil(maybeTriggerS3Cleanup(env));
+    // Continue an in-progress Worker channel check one step at a time.
+    ctx.waitUntil(processChannelMonitorRun(env));
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);

@@ -7,10 +7,20 @@ vi.mock('../src/services/polling', () => ({
 vi.mock('../src/services/s3-cleanup', () => ({
   maybeTriggerS3Cleanup: vi.fn(async () => {}),
 }));
+vi.mock('../src/services/channel-monitor', () => ({
+  triggerChannelMonitorWorkflow: vi.fn(async () => {}),
+  startChannelMonitorRun: vi.fn(async () => true),
+  processChannelMonitorRun: vi.fn(async () => {}),
+}));
 
 import worker from '../src/index';
 import { pollUpdates } from '../src/services/polling';
 import { maybeTriggerS3Cleanup } from '../src/services/s3-cleanup';
+import {
+  processChannelMonitorRun,
+  startChannelMonitorRun,
+  triggerChannelMonitorWorkflow,
+} from '../src/services/channel-monitor';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -94,13 +104,38 @@ describe('worker fetch routes', () => {
 });
 
 describe('worker scheduled handler', () => {
-  it('registers polling and S3 cleanup via waitUntil', async () => {
+  it('runs polling, S3 cleanup and pending channel checks on the polling cron', async () => {
     const { env } = createTestEnv();
     const { ctx, waitUntil, pending } = createContext();
-    await worker.scheduled({} as ScheduledController, env, ctx as any);
-    expect(waitUntil).toHaveBeenCalledTimes(2);
+    await worker.scheduled({ cron: '*/3 * * * *' } as ScheduledController, env, ctx as any);
+    expect(waitUntil).toHaveBeenCalledTimes(3);
     expect(pollUpdates).toHaveBeenCalledWith(env);
     expect(maybeTriggerS3Cleanup).toHaveBeenCalledWith(env);
+    expect(processChannelMonitorRun).toHaveBeenCalledWith(env);
     await Promise.all(pending);
+  });
+
+  it('dispatches the GitHub channel monitor workflow on the 06:00 UTC cron', async () => {
+    const { env } = createTestEnv();
+    const { ctx, waitUntil, pending } = createContext();
+    await worker.scheduled({ cron: '0 6 * * *' } as ScheduledController, env, ctx as any);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(triggerChannelMonitorWorkflow).toHaveBeenCalledWith(env);
+    expect(pollUpdates).not.toHaveBeenCalled();
+    expect(maybeTriggerS3Cleanup).not.toHaveBeenCalled();
+    expect(processChannelMonitorRun).not.toHaveBeenCalled();
+    await Promise.all(pending);
+  });
+
+  it('runs the Worker channel check on the 18:00 UTC cron', async () => {
+    const { env } = createTestEnv();
+    const { ctx, waitUntil, pending } = createContext();
+    await worker.scheduled({ cron: '0 18 * * *' } as ScheduledController, env, ctx as any);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    await Promise.all(pending);
+    expect(startChannelMonitorRun).toHaveBeenCalledWith(env);
+    expect(processChannelMonitorRun).toHaveBeenCalledWith(env);
+    expect(pollUpdates).not.toHaveBeenCalled();
+    expect(triggerChannelMonitorWorkflow).not.toHaveBeenCalled();
   });
 });

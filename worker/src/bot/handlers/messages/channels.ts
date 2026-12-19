@@ -93,7 +93,11 @@ export const channelsHandler: MessageHandler = {
       let message =
         `✅ Added ${channel.title}${channel.handle ? ` (${channel.handle})` : ''}.\nID: ${channel.id}\n`;
       if (channel.lastVideoId) {
-        message += `Latest video on YouTube: https://www.youtube.com/watch?v=${channel.lastVideoId}\n`;
+        if (result.latestVideoTitle) {
+          message += `Latest video: ${result.latestVideoTitle}\nhttps://www.youtube.com/watch?v=${channel.lastVideoId}\n`;
+        } else {
+          message += `Latest video on YouTube: https://www.youtube.com/watch?v=${channel.lastVideoId}\n`;
+        }
       }
       message += 'Existing uploads will not be sent; new uploads will be checked daily.';
       if (!result.feedAvailable) {

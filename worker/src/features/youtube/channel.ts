@@ -9,6 +9,7 @@ export interface ChannelFeedMeta {
   title?: string;
   latestVideoId: string | null;
   latestPublished: string | null;
+  latestVideoTitle: string | null;
 }
 
 export interface ResolvedChannel {
@@ -18,7 +19,15 @@ export interface ResolvedChannel {
   url: string;
   latestVideoId: string | null;
   latestPublished: string | null;
+  latestVideoTitle: string | null;
   feedAvailable: boolean;
+}
+
+export interface ChannelVideoEntry {
+  videoId: string;
+  title: string;
+  published: string;
+  thumbnailUrl: string | null;
 }
 
 interface ParsedChannelInput {
@@ -328,25 +337,76 @@ export async function fetchChannelFeedXml(channelId: string): Promise<string | n
   return pageXml || xml;
 }
 
+export function parseChannelFeedEntries(xml: string): ChannelVideoEntry[] {
+  const entries: ChannelVideoEntry[] = [];
+  const seen = new Set<string>();
+  const entryRe = /<entry>([\s\S]*?)<\/entry>/g;
+  let match: RegExpExecArray | null;
+  while ((match = entryRe.exec(xml)) !== null) {
+    const body = match[1];
+    const idMatch = body.match(/<yt:videoId>([^<]+)<\/yt:videoId>/i);
+    if (!idMatch) continue;
+    const videoId = idMatch[1].trim();
+    if (!videoId || seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const titleMatch = body.match(/<title>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? decodeEntities(titleMatch[1]).trim() : '';
+    const publishedMatch = body.match(/<published>([^<]+)<\/published>/i);
+    const published = publishedMatch ? publishedMatch[1].trim() : '';
+    const thumbMatch = body.match(/<media:thumbnail[^>]+url=["']([^"']+)["']/i);
+    const thumbnailUrl = thumbMatch ? decodeEntities(thumbMatch[1]).trim() : null;
+
+    entries.push({
+      videoId,
+      title: title || 'Untitled',
+      published,
+      thumbnailUrl: thumbnailUrl || null,
+    });
+  }
+  return entries;
+}
+
+export function selectNewChannelEntries(
+  entries: ChannelVideoEntry[],
+  lastVideoId?: string | null,
+  lastPublished?: string | null
+): ChannelVideoEntry[] {
+  if (!lastVideoId && !lastPublished) return [];
+
+  if (lastVideoId) {
+    const index = entries.findIndex((entry) => entry.videoId === lastVideoId);
+    if (index !== -1) return entries.slice(0, index).reverse();
+  }
+
+  const lastTime = Date.parse(lastPublished || '');
+  if (!Number.isFinite(lastTime)) return [];
+  const newer = entries.filter((entry) => {
+    const time = Date.parse(entry.published || '');
+    return Number.isFinite(time) && time > lastTime;
+  });
+  return newer.reverse();
+}
+
+export async function fetchChannelEntries(channelId: string): Promise<ChannelVideoEntry[] | null> {
+  const xml = await fetchChannelFeedXml(channelId);
+  if (!xml) return null;
+  return parseChannelFeedEntries(xml);
+}
+
 export async function fetchChannelFeedMeta(channelId: string): Promise<ChannelFeedMeta | null> {
   const xml = await fetchChannelFeedXml(channelId);
   if (!xml) return null;
 
   const titleMatch = xml.match(/<title>([\s\S]*?)<\/title>/i);
-  const entry = xml.match(/<entry>([\s\S]*?)<\/entry>/i);
-  let latestVideoId: string | null = null;
-  let latestPublished: string | null = null;
-  if (entry) {
-    const idMatch = entry[1].match(/<yt:videoId>([^<]+)<\/yt:videoId>/i);
-    const publishedMatch = entry[1].match(/<published>([^<]+)<\/published>/i);
-    if (idMatch) latestVideoId = idMatch[1].trim();
-    if (publishedMatch && publishedMatch[1].trim()) latestPublished = publishedMatch[1].trim();
-  }
+  const entries = parseChannelFeedEntries(xml);
+  const latest = entries.length > 0 ? entries[0] : null;
 
   return {
     title: titleMatch ? decodeEntities(titleMatch[1]).trim() : undefined,
-    latestVideoId,
-    latestPublished,
+    latestVideoId: latest?.videoId ?? null,
+    latestPublished: latest?.published || null,
+    latestVideoTitle: latest?.title ?? null,
   };
 }
 
@@ -375,6 +435,7 @@ export async function resolveChannelInput(input: string): Promise<ResolvedChanne
     url: parsed.url || `https://www.youtube.com/channel/${id}`,
     latestVideoId: meta?.latestVideoId ?? null,
     latestPublished: meta?.latestPublished ?? null,
+    latestVideoTitle: meta?.latestVideoTitle ?? null,
     feedAvailable: meta !== null,
   };
 }
