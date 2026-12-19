@@ -171,6 +171,54 @@ describe('/channels admin commands', () => {
   });
 });
 
+describe('channel feed proxy API', () => {
+  it('proxies channel feed requests only with the worker secret', async () => {
+    const { env } = createTestEnv();
+    const ctx = createContext();
+    const calls = installFetchMock((url) => {
+      if (url.includes('/feeds/videos.xml')) {
+        return textResponse(feedXml('Carwow', 'VID1', '2026-01-01T00:00:00+00:00'), 200);
+      }
+      return undefined;
+    });
+
+    const unauthorized = await worker.fetch(new Request('https://worker.example/channels/feed', {
+      method: 'POST',
+      body: JSON.stringify({ secret: 'wrong', channel_id: CHANNEL_A }),
+    }), env, ctx);
+    expect(unauthorized.status).toBe(401);
+
+    const badId = await worker.fetch(new Request('https://worker.example/channels/feed', {
+      method: 'POST',
+      body: JSON.stringify({ secret: 'worker-secret', channel_id: 'nope' }),
+    }), env, ctx);
+    expect(badId.status).toBe(400);
+
+    const ok = await worker.fetch(new Request('https://worker.example/channels/feed', {
+      method: 'POST',
+      body: JSON.stringify({ secret: 'worker-secret', channel_id: CHANNEL_A }),
+    }), env, ctx);
+    expect(ok.status).toBe(200);
+    const body = await ok.json();
+    expect(body.xml).toContain('<title>Carwow</title>');
+    expect(calls.some((c) => c.url.includes(`channel_id=${CHANNEL_A}`))).toBe(true);
+  });
+
+  it('returns 502 when the upstream feed fetch fails', async () => {
+    const { env } = createTestEnv();
+    const ctx = createContext();
+    installFetchMock((url) => {
+      if (url.includes('/feeds/videos.xml')) return new Response('', { status: 503 });
+      return undefined;
+    });
+    const resp = await worker.fetch(new Request('https://worker.example/channels/feed', {
+      method: 'POST',
+      body: JSON.stringify({ secret: 'worker-secret', channel_id: CHANNEL_A }),
+    }), env, ctx);
+    expect(resp.status).toBe(502);
+  });
+});
+
 describe('channel monitor internal API', () => {
   it('returns a snapshot only with the worker secret', async () => {
     const { env, botState } = createTestEnv();

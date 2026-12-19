@@ -151,10 +151,14 @@ function extractPageTitle(html: string): string | null {
   return null;
 }
 
-export async function fetchChannelFeedMeta(channelId: string): Promise<ChannelFeedMeta | null> {
-  const xml = await fetchText(
+export async function fetchChannelFeedXml(channelId: string): Promise<string | null> {
+  return fetchText(
     `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`
   );
+}
+
+export async function fetchChannelFeedMeta(channelId: string): Promise<ChannelFeedMeta | null> {
+  const xml = await fetchChannelFeedXml(channelId);
   if (!xml) return null;
 
   const titleMatch = xml.match(/<title>([\s\S]*?)<\/title>/i);

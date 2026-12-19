@@ -3,7 +3,9 @@
 # check each channel's RSS feed sequentially, notify only the admin on Bale.
 import logging
 import os
+import random
 import sys
+import time
 
 import requests
 
@@ -19,6 +21,19 @@ BROWSER_USER_AGENT = (
 HTTP_TIMEOUT = 20
 WORKER_TIMEOUT = 20
 FEED_URL = "https://www.youtube.com/feeds/videos.xml"
+FEED_FALLBACK_URL = "https://m.youtube.com/feeds/videos.xml"
+REQUEST_HEADERS = {
+    "User-Agent": BROWSER_USER_AGENT,
+    "Accept": "application/atom+xml,application/xml;q=0.9,text/xml;q=0.8,*/*;q=0.5",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Cache-Control": "no-cache",
+    "Referer": "https://www.youtube.com/",
+}
+FETCH_ATTEMPTS = 4
+RETRY_BASE_DELAY = 2.0
+MAX_RETRY_DELAY = 30.0
+CHANNEL_DELAY_SECONDS = 2.0
+RETRYABLE_STATUSES = {403, 408, 429, 500, 502, 503, 504}
 
 
 def call_worker(worker_url, secret, path, payload=None):
@@ -35,15 +50,103 @@ def call_worker(worker_url, secret, path, payload=None):
     return resp.json()
 
 
-def fetch_feed(channel_id):
-    resp = requests.get(
-        FEED_URL,
-        params={"channel_id": channel_id},
-        headers={"User-Agent": BROWSER_USER_AGENT},
-        timeout=HTTP_TIMEOUT,
-    )
-    resp.raise_for_status()
-    return resp.text
+def _retry_delay(attempt, response=None):
+    """Exponential backoff with jitter, honoring Retry-After when provided."""
+    if response is not None:
+        retry_after = response.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return min(float(retry_after), MAX_RETRY_DELAY)
+            except ValueError:
+                pass
+    return min(RETRY_BASE_DELAY * (2 ** attempt) + random.uniform(0, 1.0), MAX_RETRY_DELAY)
+
+
+def _fetch_feed_from(url, channel_id):
+    """Fetch a channel feed from one URL, retrying transient YouTube errors."""
+    last_error = None
+    for attempt in range(FETCH_ATTEMPTS):
+        try:
+            resp = requests.get(
+                url,
+                params={"channel_id": channel_id},
+                headers=REQUEST_HEADERS,
+                timeout=HTTP_TIMEOUT,
+            )
+        except requests.exceptions.RequestException as e:
+            last_error = e
+            if attempt + 1 < FETCH_ATTEMPTS:
+                delay = _retry_delay(attempt)
+                logger.warning(
+                    "Feed request error for %s (attempt %d/%d): %s; retrying in %.1fs",
+                    channel_id, attempt + 1, FETCH_ATTEMPTS, e, delay,
+                )
+                time.sleep(delay)
+                continue
+            break
+
+        if resp.status_code == 200:
+            return resp.text
+
+        if resp.status_code in RETRYABLE_STATUSES:
+            last_error = requests.exceptions.HTTPError(
+                f"{resp.status_code} Server Error: {resp.reason} for url: {resp.url}",
+                response=resp,
+            )
+            if attempt + 1 < FETCH_ATTEMPTS:
+                delay = _retry_delay(attempt, resp)
+                logger.warning(
+                    "Feed request for %s got HTTP %d (attempt %d/%d); retrying in %.1fs",
+                    channel_id, resp.status_code, attempt + 1, FETCH_ATTEMPTS, delay,
+                )
+                time.sleep(delay)
+                continue
+            break
+
+        # Non-retryable status (e.g. 404): fail immediately.
+        resp.raise_for_status()
+
+    if last_error is not None:
+        raise last_error
+    raise requests.exceptions.RequestException(f"Failed to fetch feed for {channel_id}")
+
+
+def fetch_feed(channel_id, worker_url=None, worker_secret=None):
+    """Fetch the channel RSS feed, retrying 503/429/5xx and connection errors.
+
+    If direct YouTube requests keep failing (for example, the GitHub Actions
+    runner IP is being rate-limited), fall back to fetching the feed through
+    the Worker's /channels/feed proxy.
+    """
+    try:
+        return _fetch_feed_from(FEED_URL, channel_id)
+    except requests.exceptions.RequestException as primary_error:
+        response = getattr(primary_error, "response", None)
+        if response is not None and response.status_code not in RETRYABLE_STATUSES:
+            raise
+        logger.warning(
+            "Primary feed URL failed for %s (%s); trying fallback URL",
+            channel_id, primary_error,
+        )
+        try:
+            return _fetch_feed_from(FEED_FALLBACK_URL, channel_id)
+        except requests.exceptions.RequestException:
+            if worker_url and worker_secret:
+                logger.warning(
+                    "Direct feed fetch failed for %s; trying Worker proxy", channel_id
+                )
+                try:
+                    data = call_worker(
+                        worker_url,
+                        worker_secret,
+                        "/channels/feed",
+                        {"channel_id": channel_id},
+                    )
+                    if isinstance(data, dict) and isinstance(data.get("xml"), str):
+                        return data["xml"]
+                except Exception as e:
+                    logger.warning("Worker feed proxy failed for %s: %s", channel_id, e)
+            raise primary_error
 
 
 def _bale_ok(response):
@@ -93,7 +196,7 @@ def check_channel(bale, admin_chat_id, worker_url, worker_secret, channel):
     if not isinstance(channel_id, str) or not channel_id:
         raise ValueError("channel has no valid id")
 
-    feed_xml = fetch_feed(channel_id)
+    feed_xml = fetch_feed(channel_id, worker_url, worker_secret)
     feed_title, entries = parse_feed(feed_xml)
     channel_title = channel.get("title") or feed_title or channel_id
 
@@ -168,7 +271,10 @@ def main():
     notified = 0
     failures = 0
 
-    for channel in channels:
+    for index, channel in enumerate(channels):
+        if index > 0:
+            # Space out feed requests so YouTube does not rate-limit the runner.
+            time.sleep(CHANNEL_DELAY_SECONDS + random.uniform(0, 1.0))
         if not isinstance(channel, dict):
             failures += 1
             logger.error("Skipping invalid channel record: %r", channel)
